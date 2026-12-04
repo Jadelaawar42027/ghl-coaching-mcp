@@ -1,6 +1,12 @@
-import { getContactById, getConversationById, getMessage } from './ghl-client.js';
+import { getContactById, getConversationById, getMessage, RateLimitedError } from './ghl-client.js';
 
 export class AccessDeniedError extends Error {}
+
+// A rate limit isn't a verdict on ownership: pass it on as itself, so the caller sees
+// "Rate-limited" and can try again, instead of "access denied".
+function rethrowRateLimit(err) {
+  if (err instanceof RateLimitedError) throw err;
+}
 
 export function isLeadership(identity) {
   return identity?.role === 'leadership';
@@ -32,6 +38,7 @@ export async function assertContactAccess(contactId, identity, bypass = isLeader
   try {
     contact = await getContactById(contactId);
   } catch (err) {
+    rethrowRateLimit(err);
     throw new AccessDeniedError('Could not verify ownership of this contact, so access is denied. Ask leadership if you believe this is an error.');
   }
 
@@ -50,6 +57,7 @@ export async function assertConversationAccess(conversationId, identity, bypass 
   try {
     convo = await getConversationById(conversationId);
   } catch (err) {
+    rethrowRateLimit(err);
     throw new AccessDeniedError('Could not verify ownership of this conversation, so access is denied.');
   }
 
@@ -63,6 +71,7 @@ export async function assertMessageAccess(messageId, identity, bypass = isLeader
   try {
     message = await getMessage(messageId);
   } catch (err) {
+    rethrowRateLimit(err);
     throw new AccessDeniedError('Could not verify ownership of this message, so access is denied.');
   }
 

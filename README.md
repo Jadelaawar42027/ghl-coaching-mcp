@@ -103,6 +103,16 @@ stays off the connector until it's deliberately added there. A test checks this.
   service.
 - **Every tool call is logged** as `[web connector] <tool>(<arguments>)`.
 
+## GHL rate limits
+
+GHL allows 100 requests per 10 seconds per location. When it answers 429, every call waits and tries
+again: Retry-After if GHL sends one, otherwise 2s, 4s, 8s, then 16s, with up to 1s of jitter. If it
+still refuses, the tool fails with a message that starts with "Rate-limited:". A rate limit is never
+reported as "access denied", even inside the ownership check.
+
+- `GHL_RATE_LIMIT_RETRIES`: retries after the first try (default 4).
+- `GHL_RATE_LIMIT_BASE_MS`: the first wait (default 2000), doubled each time, at most 16s.
+
 ## Security note
 
 `server-http.js` sits on the public internet in front of real lead, broker, and pipeline
