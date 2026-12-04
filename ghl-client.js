@@ -85,9 +85,35 @@ function rateLimitInfo(res) {
   return parts.length ? ` [${parts.join(', ')}]` : '';
 }
 
-async function timedFetch(url, init = {}) {
-  const method = init.method || 'GET';
-  const path = new URL(url).pathname;
+// GHL allows 100 requests per 10 seconds per location. When it answers 429, wait and try again
+// (Retry-After if GHL sends one, otherwise 2s, 4s, 8s, 16s, plus up to 1s of jitter so callers
+// that were refused together don't all come back at the same moment). If it still refuses, the
+// call fails with RateLimitedError, which says so plainly: a rate limit is never reported as
+// "access denied".
+const RATE_LIMIT_RETRIES = () => Number(process.env.GHL_RATE_LIMIT_RETRIES ?? 4);
+const RATE_LIMIT_BASE_MS = () => Number(process.env.GHL_RATE_LIMIT_BASE_MS ?? 2000);
+const RATE_LIMIT_MAX_MS = 16000;
+
+export class RateLimitedError extends Error {
+  constructor(method, path, tries) {
+    super(
+      `Rate-limited: GHL refused ${method} ${path} for sending too many requests (429, ${tries} tries). ` +
+        'This is a temporary limit, not a permissions problem, and nothing was read. Try again shortly.'
+    );
+    this.name = 'RateLimitedError';
+  }
+}
+
+/** How long to wait before retry number `attempt` (0-based) after a 429. */
+export function retryDelayMs(attempt, retryAfter, random = Math.random) {
+  const seconds = Number(retryAfter);
+  const base = Number.isFinite(seconds) && seconds > 0
+    ? Math.min(seconds * 1000, RATE_LIMIT_MAX_MS)
+    : Math.min(RATE_LIMIT_BASE_MS() * 2 ** attempt, RATE_LIMIT_MAX_MS);
+  return base + Math.floor(random() * Math.min(1000, RATE_LIMIT_BASE_MS()));
+}
+
+async function fetchOnce(url, init, method, path) {
   const started = Date.now();
   const stats = requestStats.getStore();
   let res;
@@ -105,6 +131,24 @@ async function timedFetch(url, init = {}) {
     console.warn(`GHL ${method} ${path} -> ${res.status} in ${ms}ms${rateLimitInfo(res)}`);
   }
   return res;
+}
+
+async function timedFetch(url, init = {}) {
+  const method = init.method || 'GET';
+  const path = new URL(url).pathname;
+  const retries = RATE_LIMIT_RETRIES();
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchOnce(url, init, method, path);
+    if (res.status !== 429) return res;
+    await res.body?.cancel().catch(() => {});
+    if (attempt >= retries) {
+      console.warn(`GHL ${method} ${path} still rate-limited after ${attempt + 1} tries - giving up.`);
+      throw new RateLimitedError(method, path, attempt + 1);
+    }
+    const wait = retryDelayMs(attempt, res.headers.get('retry-after'));
+    console.warn(`GHL ${method} ${path} rate-limited - retry ${attempt + 1}/${retries} in ${wait}ms.`);
+    await sleep(wait);
+  }
 }
 
 function createRequestStats() {
